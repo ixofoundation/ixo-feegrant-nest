@@ -1,0 +1,253 @@
+openapi: 3.1.0
+info:
+  title: IXO Fee-grant Service
+  version: 1.0.0-develop.9
+  summary: Grants IXO network fee allowances to new accounts.
+  description: |
+    Gives an account a Cosmos `x/feegrant` allowance from an IXO-held granter wallet, so a
+    new account can send transactions before it holds any IXO for fees. Each call signs and
+    broadcasts a `MsgGrantAllowance` with a `BasicAllowance` that has no spend limit and
+    expires one year after the call. The granter wallet pays the transaction fee (10,000
+    uixo, 400,000 gas) and every fee the grantee spends under the allowance. A scheduled
+    job inside the service renews grants before they expire.
+
+    **Who may use it.** IXO apps and approved partners only. Every route except `GET /`
+    needs the shared secret IXO issued to you, sent as the raw value of the
+    `Authorization` header (no `Bearer` prefix). To get one, ask the IXO team; there is no
+    self-service key.
+
+    **Responses.** A missing or wrong secret gets HTTP `200` with the text
+    `Authorization Failed`, not `401`. A grant request always answers HTTP `201`: with the
+    chain's transaction result as JSON when the grant was committed, or with the error text
+    when it was not (for example `fee allowance already exists`). Check the content type
+    or the `code` field, not only the status.
+
+    **Limits.** The service has no rate limit of its own. Grants are signed one at a time
+    from one wallet, so concurrent calls can fail with an account sequence mismatch; retry
+    after a few seconds.
+
+    **Networks.** Mainnet, testnet and devnet each have their own service and granter
+    wallet, granting on that network's chain. On testnet `GET /` currently also requires
+    the secret.
+
+    Source: https://github.com/ixofoundation/ixo-feegrant-nest (src/app.controller.ts,
+    src/granter.ts, src/auth.middleware.ts).
+  contact:
+    name: IXO
+    url: https://github.com/ixofoundation/ixo-feegrant-nest
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+servers:
+  - url: https://feegrant.ixo.world
+    description: Mainnet
+  - url: https://feegrant.testnet.ixo.earth
+    description: Testnet
+  - url: https://feegrant.devnet.ixo.earth
+    description: Devnet
+security:
+  - SharedSecret: []
+tags:
+  - name: Fee grants
+    description: Grant fee allowances from the IXO granter wallet.
+  - name: System
+    description: Liveness check.
+x-ixo:
+  id: ixo-feegrant-nest
+  category: chain
+  status: live
+  networks:
+    - mainnet
+    - testnet
+    - devnet
+  repo: https://github.com/ixofoundation/ixo-feegrant-nest
+  mcp: null
+  sdk: []
+  authGuide: Ask the IXO team for a fee-grant secret and send it as the raw Authorization header value.
+x-ixo-omitted:
+  - group: Manual refresh (POST /refresh/trigger)
+    reason: Operator route that starts the grant renewal job.
+  - group: Scheduled grant renewal
+    reason: Internal cron job, not an HTTP route.
+paths:
+  /feegrant/{address}:
+    post:
+      operationId: grantFeeAllowance
+      summary: Grant a fee allowance to an address
+      description: |
+        Signs and broadcasts `MsgGrantAllowance` from the granter wallet to `address`: a
+        `BasicAllowance` with no spend limit that expires 365 days from now. This spends
+        the granter's IXO: the transaction fee now, and any fees `address` later pays with
+        the allowance. If `address` has no account on chain yet, the chain creates it.
+
+        Not idempotent: while an allowance from the granter to `address` exists, the chain
+        refuses a new one and the response is the error text containing
+        `fee allowance already exists`. No request body.
+      tags:
+        - Fee grants
+      parameters:
+        - $ref: '#/components/parameters/Address'
+      responses:
+        '201':
+          $ref: '#/components/responses/GrantResult'
+        '200':
+          $ref: '#/components/responses/AuthorizationFailed'
+  /feegrant/extend/{address}:
+    post:
+      operationId: extendFeeAllowance
+      summary: Grant again to extend an allowance
+      description: |
+        Does exactly what `POST /feegrant/{address}` does (a new 365-day allowance, paid by
+        the granter). The chain accepts it only when the granter has no allowance to
+        `address` at that moment, for example after the previous one expired; otherwise the
+        response is the error text containing `fee allowance already exists`. No request
+        body.
+      tags:
+        - Fee grants
+      parameters:
+        - $ref: '#/components/parameters/Address'
+      responses:
+        '201':
+          $ref: '#/components/responses/GrantResult'
+        '200':
+          $ref: '#/components/responses/AuthorizationFailed'
+  /:
+    get:
+      operationId: getWelcome
+      summary: Welcome text
+      description: Returns a fixed welcome text. Needs no secret on mainnet and devnet.
+      security: []
+      tags:
+        - System
+      responses:
+        '200':
+          description: The service is up (or, on testnet without the secret, the text `Authorization Failed`).
+          content:
+            text/html:
+              schema:
+                type: string
+              example: Welcome to Ixo fee grant service!
+components:
+  securitySchemes:
+    SharedSecret:
+      type: apiKey
+      in: header
+      name: Authorization
+      description: The raw shared secret IXO issued to you (no `Bearer` prefix). Compared for exact equality.
+  parameters:
+    Address:
+      name: address
+      in: path
+      required: true
+      description: The grantee's IXO account address (bech32, `ixo1...`). The service does not check it; an invalid address makes the transaction fail and the error text is returned.
+      schema:
+        type: string
+        minLength: 1
+      example: ixo1examplexxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+  responses:
+    GrantResult:
+      description: |
+        The transaction was committed (JSON), or the grant failed (text). Failure texts come
+        from the chain client, for example
+        `Error: Error when broadcasting tx <hash> at height <n>. Code: 18; Raw log: ... fee allowance already exists ...`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/DeliverTxResponse'
+          example:
+            code: 0
+            height: 12345678
+            txIndex: 0
+            transactionHash: 'ABCDEF0000000000000000000000000000000000000000000000000000000000'
+            events: []
+            msgResponses:
+              - typeUrl: /cosmos.feegrant.v1beta1.MsgGrantAllowanceResponse
+                value: {}
+            gasUsed: '98765'
+            gasWanted: '400000'
+        text/html:
+          schema:
+            $ref: '#/components/schemas/ErrorText'
+          example: 'Error: Error when broadcasting tx 0000000000000000000000000000000000000000000000000000000000000000 at height 12345678. Code: 18; Raw log: failed to execute message; message index: 0: fee allowance already exists: invalid request'
+    AuthorizationFailed:
+      description: The `Authorization` header is missing or wrong. Note the status is 200.
+      content:
+        text/html:
+          schema:
+            type: string
+            const: Authorization Failed
+          example: Authorization Failed
+  schemas:
+    ErrorText:
+      type: string
+      description: Shared error shape of this service, the error message as plain text.
+    DeliverTxResponse:
+      type: object
+      description: The CosmJS `DeliverTxResponse` of the committed transaction; 64-bit counters are serialised as strings.
+      required:
+        - code
+        - height
+        - txIndex
+        - transactionHash
+        - events
+        - msgResponses
+        - gasUsed
+        - gasWanted
+      properties:
+        code:
+          type: integer
+          const: 0
+          description: Always 0 here; a non-zero code is returned as error text instead.
+        height:
+          type: integer
+        txIndex:
+          type: integer
+        transactionHash:
+          type: string
+          description: Upper-case hex transaction hash.
+        rawLog:
+          type: string
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/TxEvent'
+        msgResponses:
+          type: array
+          items:
+            type: object
+            required:
+              - typeUrl
+            properties:
+              typeUrl:
+                type: string
+              value:
+                type: object
+                description: The protobuf-encoded response bytes as serialised by JSON.stringify (an object of byte values by index).
+                additionalProperties:
+                  type: integer
+        gasUsed:
+          type: string
+          pattern: '^[0-9]+$'
+        gasWanted:
+          type: string
+          pattern: '^[0-9]+$'
+    TxEvent:
+      type: object
+      required:
+        - type
+        - attributes
+      properties:
+        type:
+          type: string
+        attributes:
+          type: array
+          items:
+            type: object
+            required:
+              - key
+              - value
+            properties:
+              key:
+                type: string
+              value:
+                type: string
