@@ -33,6 +33,8 @@ To work around the bug at the application layer, this service:
 
 ## Endpoints
 
+The OpenAPI description, with public hosts and response shapes, is in [`docs/openapi.yaml`](docs/openapi.yaml).
+
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/` | Health probe — returns a welcome string. |
